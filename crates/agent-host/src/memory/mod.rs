@@ -8,6 +8,7 @@ mod former;
 mod links;
 mod meaning;
 mod remove;
+mod rules;
 mod tables;
 mod words;
 
@@ -27,6 +28,7 @@ use serde_json::Value;
 pub use self::{
     bulk::{Counts, Import},
     meaning::Meaning,
+    rules::{MAX_MOST, OwnRules, Rules},
     tables::MEMORY,
 };
 use crate::{
@@ -221,7 +223,7 @@ impl Memory {
 
     /// The records with one of these words, the best one first.
     pub fn search(&self, text: &str, reads: impl Fn(&Place) -> bool, limit: usize) -> Result<Vec<Record>> {
-        self.work.read(|database| words::search(database, text, reads, limit))
+        self.work.read(|database| words::search(database, text, reads, |_| true, limit))
     }
 
     /// The records that can help with a message, the likely ones first. Without a meaning, only the words count.
@@ -230,11 +232,14 @@ impl Memory {
         message: &str,
         meaning: Option<&Meaning>,
         reads: impl Fn(&Place) -> bool,
+        rules: &Rules,
         limit: usize,
     ) -> Result<Vec<Record>> {
+        let wants = |content: &Content| rules.allows(content);
         self.work.read(|database| {
-            let by_words = words::search(database, message, &reads, DEPTH)?;
-            let by_meaning = meaning.map(|meaning| meaning::search(database, meaning, &reads, DEPTH)).transpose()?;
+            let by_words = words::search(database, message, &reads, wants, DEPTH)?;
+            let by_meaning =
+                meaning.map(|meaning| meaning::search(database, meaning, &reads, wants, DEPTH)).transpose()?;
             let mut scored: BTreeMap<i64, (f64, Record)> = BTreeMap::new();
             for found in [by_words, by_meaning.unwrap_or_default()] {
                 for (rank, record) in (1..).zip(found) {
@@ -254,11 +259,14 @@ impl Memory {
         message: &str,
         meaning: Option<&Meaning>,
         reads: impl Fn(&Place) -> bool,
+        rules: &Rules,
         limit: usize,
     ) -> Result<Vec<Record>> {
+        let wants = |content: &Content| rules.allows(content);
         let (by_words, by_meaning) = self.work.read(|database| {
-            let by_words = words::search(database, message, &reads, NEAR)?;
-            let by_meaning = meaning.map(|meaning| meaning::search(database, meaning, &reads, NEAR)).transpose()?;
+            let by_words = words::search(database, message, &reads, wants, NEAR)?;
+            let by_meaning =
+                meaning.map(|meaning| meaning::search(database, meaning, &reads, wants, NEAR)).transpose()?;
             Ok((by_words, by_meaning))
         })?;
         let numbers = |records: &[Record]| records.iter().map(|record| record.number).collect::<HashSet<_>>();
@@ -266,7 +274,7 @@ impl Memory {
         let is_likely = |number: &i64| {
             near.contains(number) && alike.as_ref().is_none_or(|alike: &HashSet<i64>| alike.contains(number))
         };
-        let mut found = self.candidates(message, meaning, reads, 2 * NEAR)?;
+        let mut found = self.candidates(message, meaning, reads, rules, 2 * NEAR)?;
         found.retain(|record| is_likely(&record.number));
         found.truncate(limit);
         Ok(found)

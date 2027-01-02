@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use anyhow::Result;
 use rusqlite::params;
 
-use super::{Place, Record, tables};
+use super::{Content, Place, Record, tables};
 use crate::work::Change;
 
 const WORD_CHARS: usize = 5;
@@ -59,6 +59,7 @@ pub fn search(
     database: &rusqlite::Connection,
     text: &str,
     reads: impl Fn(&Place) -> bool,
+    wants: impl Fn(&Content) -> bool,
     limit: usize,
 ) -> Result<Vec<Record>> {
     let Some(any) = any_of(text) else {
@@ -69,7 +70,7 @@ pub fn search(
     let mut found = Vec::new();
     while let Some(row) = rows.next()? {
         let record = tables::record(database, row.get(0)?)?;
-        found.extend(record.filter(|record| reads(&record.place)));
+        found.extend(record.filter(|record| reads(&record.place) && wants(&record.content)));
         if found.len() == limit {
             break;
         }

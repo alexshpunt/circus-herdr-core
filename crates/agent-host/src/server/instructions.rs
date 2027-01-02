@@ -234,6 +234,7 @@ async fn delete(State(shared): State<Arc<Shared>>, Json(Projects { projects }): 
         }
         shared.tasks.remove_projects(&projects)?;
         shared.memory.remove_projects(&projects)?;
+        shared.chats.host.settings.forget_projects(&projects)?;
         shared.instructions.remove(&projects)?;
         Ok(json!({}))
     })

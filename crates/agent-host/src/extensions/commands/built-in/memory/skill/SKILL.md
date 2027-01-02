@@ -39,4 +39,7 @@ circus memory edit m12 --version 1798650000000000 --summary "..."
 
 - `{settings}`, keys `memory_recall` and `memory_model`: whether an agent gets records with a message, and the model that picks
   them. `circus memory model` changes the model.
+- `{settings}`, keys `memory_rules` and `memory_projects`: how many records come, how strict the model is, what your user prefers,
+  and the catalogs and kinds that give none. A project in `memory_projects` has its own choice, also of the model. Your user
+  changes them in Settings → Memory and sees there with **Try it** what an agent would get.
 - `{circus}/memory-model`: the model on this computer that picks records, if your user installed it.

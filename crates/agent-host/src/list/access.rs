@@ -75,6 +75,8 @@ pub enum Caller {
     User,
     /// Reads what an agent of its project can read, and always itself.
     Agent(Chat),
+    /// Reads what an agent with a new chat in this project can read. The text is the row of the project.
+    Inside(String),
     /// Counts as an agent of another project.
     Unknown,
 }
@@ -175,7 +177,7 @@ impl Caller {
     pub fn chat(&self) -> Option<&Chat> {
         match self {
             Self::Agent(chat) => Some(chat),
-            Self::User | Self::Unknown => None,
+            Self::User | Self::Inside(_) | Self::Unknown => None,
         }
     }
 }
@@ -322,6 +324,15 @@ impl View {
         self.only_projects(self.way_to(chat))
     }
 
+    /// The same for who wants to read something.
+    pub fn projects_around_caller(&self, caller: &Caller) -> Vec<String> {
+        match caller {
+            Caller::Agent(chat) => self.projects_around(chat),
+            Caller::Inside(project) => self.projects_above(project),
+            Caller::User | Caller::Unknown => Vec::new(),
+        }
+    }
+
     /// The chats in the list that work on another machine, each with the row of its nearest project.
     pub fn chats_on(&self, machine: &str) -> Vec<(Chat, Option<String>)> {
         let there = self.chats.iter().filter(|(_, row)| self.places[*row].is_there);
@@ -385,14 +396,16 @@ impl View {
     /// that belong together with its own. A narrow `reads` leaves the own project and those inside of it, because the
     /// memory is there for all chats of a project.
     pub fn lets_read_memory(&self, caller: &Caller, id: &str, reads: Reads) -> bool {
-        let is_within = match caller {
-            Caller::User => true,
-            Caller::Unknown => false,
-            Caller::Agent(chat) => self.project_of(chat).is_some_and(|(own, _)| match reads {
-                Reads::All => self.is_part_of(id, self.whole_of(own)),
-                Reads::Own | Reads::Project => self.way_up(id).is_some_and(|way| way.contains(&own)),
-            }),
+        let own = match caller {
+            Caller::User => return true,
+            Caller::Unknown => None,
+            Caller::Agent(chat) => self.project_of(chat).map(|(own, _)| own),
+            Caller::Inside(project) => Some(project.as_str()),
         };
+        let is_within = own.is_some_and(|own| match reads {
+            Reads::All => self.is_part_of(id, self.whole_of(own)),
+            Reads::Own | Reads::Project => self.way_up(id).is_some_and(|way| way.contains(&own)),
+        });
         is_within && self.project(caller, id) == Access::Open
     }
 
@@ -441,17 +454,16 @@ impl View {
     }
 
     fn access(&self, caller: &Caller, way: Option<Vec<&str>>) -> Access {
-        let is_open_to: Box<dyn Fn(&str) -> bool> = match caller {
+        let around = match caller {
             Caller::User => return Access::Open,
-            Caller::Agent(chat) => {
-                let around = self.way_to(chat).unwrap_or_default();
-                Box::new(move |id| around.contains(&id))
-            }
-            Caller::Unknown => Box::new(|_| false),
-        };
+            Caller::Agent(chat) => self.way_to(chat),
+            Caller::Inside(project) => self.way_up(project),
+            Caller::Unknown => None,
+        }
+        .unwrap_or_default();
         let Some(way) = way else { return Access::Unknown };
         let mut private = way.into_iter().filter(|id| self.places[*id].is_private == Some(true));
-        if private.all(is_open_to) { Access::Open } else { Access::Private }
+        if private.all(|id| around.contains(&id)) { Access::Open } else { Access::Private }
     }
 
     /// The row of the chat, or of the nearest owner that has one, and all rows around it.

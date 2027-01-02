@@ -52,14 +52,16 @@ const MODELS: &str = "
         if (texts[0].includes('heavy')) return until(signal);
         return { vectors: texts.map((text) => (/cat|animal/.test(text) ? [1, 0] : [0, 1])) };
       });
-      core.answer('judge', async ({ message, reply, records }, signal) => {
+      core.answer('judge', async ({ message, reply, records, strictness, wishes }, signal) => {
         log(`judge ${message}`);
+        if (wishes) log(`${strictness}: ${wishes} ${records.map(({ kind, catalog }) => `${kind} in ${catalog}`)}`);
         while (!mayAnswer(message)) await sleep(10, undefined, { signal });
         if (message.includes('slow')) return until(signal).finally(() => log(`stopped: ${message}`));
         if (message.includes('broken')) throw Object.assign(new Error('the service is down'), { kind: 'service_failed' });
         log(`answered ${message}`);
         const wanted = message.includes('animal') ? /cat/ : message.includes('reply') ? new RegExp(reply) : /shop/;
-        return { records: records.filter(({ summary }) => wanted.test(summary)).map(({ id }) => id) };
+        const helpful = records.filter(({ summary }) => wanted.test(summary));
+        return { records: helpful.map(({ id }, at) => ({ id, score: 1 - at / 10 })) };
       });
     };";
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -1237,4 +1239,81 @@ fn the_tests_of_the_models_pass() {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/recall.test.mjs");
     let output = Command::new("node").args(["--test", script]).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+}
+
+/// Whether the core does this, without an answer.
+async fn does(core: &Core, path: &str, body: Value) -> bool {
+    exchange(core.address, "POST", path, "", &body.to_string()).await.contains(" 204 ")
+}
+
+/// Changes how the records are picked, for a project or for all.
+async fn rule(core: &Core, project: Option<&str>, rules: Value) {
+    let told = core.get("/memory/models").await;
+    let now = project.map_or(&told["rules"], |project| &told["projects"][project]["rules"]);
+    assert!(does(core, "/memory/rules", json!({ "project": project, "rules": with(now, rules) })).await);
+}
+
+/// The names of the records that an agent in the project would get.
+async fn tries(core: &Core, project: Option<&str>) -> Vec<String> {
+    let message = "When does the shop open?";
+    core.let_answer(message);
+    names(&core.post("trial", json!({ "message": message, "project": project })).await.unwrap()["records"])
+}
+
+#[tokio::test]
+async fn the_user_sets_how_the_records_are_picked_and_tries_it() {
+    let core = Core::start("memory-rules").await;
+    core.go(Some("diary"));
+    core.add("Secret", json!({ "summary": "The shop has a secret" })).await;
+    core.go(Some("shop"));
+    core.add("Opening", json!({ "summary": "The shop opens at nine" })).await;
+    core.add("Tea", json!({ "summary": "Tea at the shop is free", "kind": "decision" })).await;
+    let old = json!({ "summary": "The shop opened in 1990", "catalog": "old", "about": "What was before" });
+    core.add("Start", old).await;
+    core.choose(Some("good")).await;
+
+    assert_eq!(tries(&core, Some("shop")).await.len(), 3);
+    assert_eq!(tries(&core, Some("diary")).await, ["Secret"], "as an agent in this private project");
+    assert_eq!(tries(&core, None).await, [""; 0], "a chat in no project has only the global memory");
+    let tried = core.post("trial", json!({ "message": "the shop opens", "project": "shop" }));
+    core.let_answer("the shop opens");
+    let tried = tried.await.unwrap();
+    assert_eq!(tried["records"][0]["score"], 1.0);
+    assert!(tried["steps"]["decision"].is_number() && tried["isUnchecked"] == false, "{tried}");
+
+    let all = core.get("/memory").await["catalogs"].clone();
+    let old = all.as_array().unwrap().iter().find(|catalog| catalog["name"] == "old").unwrap()["id"].clone();
+    rule(&core, None, json!({ "catalogs_off": [old] })).await;
+    assert!(!tries(&core, Some("shop")).await.contains(&"Start".to_owned()));
+    rule(&core, None, json!({ "kinds_off": ["decision"] })).await;
+    assert_eq!(tries(&core, Some("shop")).await, ["Opening"]);
+    rule(&core, None, json!({ "catalogs_off": [], "kinds_off": [], "most": 1 })).await;
+    assert_eq!(tries(&core, Some("shop")).await.len(), 1);
+    let none = json!({ "rules": with(&core.get("/memory/models").await["rules"], json!({ "most": 0 })) });
+    assert!(!does(&core, "/memory/rules", none).await, "the switch turns the records off, and not this number");
+
+    // A project inside has the choice of the one around it.
+    assert!(!does(&core, "/memory/model", json!({ "model": "local", "project": "shop" })).await);
+    assert!(does(&core, "/memory/own", json!({ "project": "shop", "isOwn": true })).await);
+    rule(&core, Some("shop"), json!({ "most": 2, "wishes": "Prefer decisions", "strictness": "sure" })).await;
+    assert_eq!((tries(&core, Some("web")).await.len(), tries(&core, Some("garden")).await.len()), (2, 0));
+    assert!(core.asked().contains("sure: Prefer decisions") && core.asked().contains("decision in notes"));
+    core.go(Some("web"));
+    core.say("The shop of this project").await;
+    assert!(core.learn("“The shop of this").await.contains("The shop"));
+    assert_eq!(core.shows(1).await[0]["records"].as_array().unwrap().len(), 2);
+
+    core.choose(None).await;
+    assert!(core.post("trial", json!({ "message": "the shop", "project": "garden" })).await.is_err());
+    assert_eq!(tries(&core, Some("shop")).await.len(), 2, "its own choice stays");
+    let mut old_window = json!(core.settings.get());
+    old_window.as_object_mut().unwrap().retain(|name, _| !name.starts_with("memory_"));
+    ask(core.address, "PUT", "/settings", &old_window.to_string()).await;
+    assert_eq!(core.settings.get().memory_projects["shop"].rules.most, 2, "a window that does not know it");
+
+    assert!(does(&core, "/memory/model/remove", json!({ "id": "good" })).await);
+    assert_eq!(core.settings.get().memory_projects["shop"].model.as_deref(), Some("local"));
+    assert!(does(&core, "/memory/own", json!({ "project": "shop", "isOwn": false })).await);
+    assert_eq!(core.get("/memory/models").await["projects"], json!({}));
+    core.stop().await;
 }

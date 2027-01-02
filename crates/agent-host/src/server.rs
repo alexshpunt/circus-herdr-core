@@ -480,11 +480,13 @@ async fn change_settings(
         }
         None => false,
     };
-    // A window sends all settings as it read them, and the user can have chosen another model since then.
+    // A window sends all settings as it read them, and the user can have chosen another model or other rules for the
+    // memory since then.
     // The same with the instructions, which an agent can have changed, also in this moment.
     let now = host.settings.get();
     let instructions = if is_outdated { now.instructions } else { settings.instructions };
-    host.settings.set(Settings { memory_model: now.memory_model, instructions, ..settings })?;
+    let Settings { memory_model, memory_rules, memory_projects, .. } = now;
+    host.settings.set(Settings { memory_model, memory_rules, memory_projects, instructions, ..settings })?;
     Ok(StatusCode::NO_CONTENT)
 }
 

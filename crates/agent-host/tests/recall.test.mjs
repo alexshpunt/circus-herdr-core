@@ -33,11 +33,31 @@ const records = Array.from({ length: 20 }, (_, at) => ({ id: `m${at}`, summary: 
 const readScores = async ({ state, questions }) =>
   Object.fromEntries(Object.keys(questions).map((name) => [name, Number(state.candidates[name])]));
 
+const idsOf = (picked) => picked.map(({ id }) => id);
+
 test("the records above the limit of the model come, the best first", async () => {
   const asked = { message: "Hello", reply: "", records };
-  assert.deepEqual(await judge(readScores, { limit: 0.85, orders: 1 }, asked, never), ["m19", "m18", "m17"]);
-  assert.deepEqual(await judge(readScores, { limit: 0.85, orders: 3 }, asked, never), ["m19", "m18", "m17"]);
-  assert.deepEqual(await judge(readScores, { limit: 0.5, orders: 1 }, { ...asked, records: [] }, never), []);
+  assert.deepEqual(await judge(readScores, { limit: 0.9, orders: 1 }, asked, never), [{ id: "m19", score: 0.95 }, { id: "m18", score: 0.9 }]);
+  assert.deepEqual(idsOf(await judge(readScores, { limit: 0.85, orders: 3 }, asked, never)), ["m19", "m18", "m17"]);
+  assert.deepEqual(idsOf(await judge(readScores, { limit: 0.5, orders: 1 }, { ...asked, records: [] }, never)), []);
+});
+
+test("the user moves the limit of the model and tells it a wish", async () => {
+  const picked = async (more) => (await judge(readScores, { limit: 0.6, orders: 1 }, { message: "Hello", reply: "", records, ...more }, never)).length;
+  assert.deepEqual([await picked({ strictness: "sure" }), await picked({}), await picked({ strictness: "more" })], [4, 8, 14]);
+
+  const tasks = [];
+  const decide = async (task) => {
+    tasks.push(task);
+    return {};
+  };
+  const known = [{ id: 1, summary: "The shop opens at nine", kind: "decision", date: "2026-12-24", catalog: "Shop" }];
+  await judge(decide, { limit: 0.5, orders: 1 }, { message: "Hello", reply: "", records: known, wishes: " " }, never);
+  await judge(decide, { limit: 0.5, orders: 1 }, { message: "Hello", reply: "", records: known, wishes: "Prefer decisions" }, never);
+  const [plain, wished] = tasks.map(({ state, questions }) => ({ state, text: JSON.stringify([state, questions]) }));
+  assert.ok(!plain.text.includes("userPreference") && !plain.text.includes("2026-12-24"), "the limits were measured without it");
+  assert.equal(wished.state.userPreference, "Prefer decisions");
+  assert.ok(Object.values(wished.state.candidates).includes("The shop opens at nine (decision, 2026-12-24, catalog Shop)"));
 });
 
 test("a record that is judged several times has the mean of its scores", async () => {
@@ -47,9 +67,9 @@ test("a record that is judged several times has the mean of its scores", async (
     return Object.fromEntries(Object.keys(questions).map((name) => [name, score]));
   };
   const one = { message: "Hello", reply: "", records: records.slice(0, 1) };
-  assert.deepEqual(await judge(decide, { limit: 0.75, orders: 2 }, one, never), []);
+  assert.deepEqual(idsOf(await judge(decide, { limit: 0.75, orders: 2 }, one, never)), []);
   count = 0;
-  assert.deepEqual(await judge(decide, { limit: 0.65, orders: 2 }, one, never), ["m0"]);
+  assert.deepEqual(idsOf(await judge(decide, { limit: 0.65, orders: 2 }, one, never)), ["m0"]);
 });
 
 test("each request has the same number of records, also when the memory has only a few", async () => {
@@ -62,7 +82,7 @@ test("each request has the same number of records, also when the memory has only
     const few = records.slice(0, count);
     const found = await judge(decide, { limit: 0.5, orders: 1 }, { message: "Hello", reply: "", records: few }, never);
     assert.deepEqual([...sizes], [8]);
-    assert.deepEqual(found.sort(), few.map(({ id }) => id).sort());
+    assert.deepEqual(idsOf(found).sort(), few.map(({ id }) => id).sort());
   }
 });
 
@@ -72,7 +92,7 @@ test("a record that the model refuses to judge does not come, and the others do"
     return Object.fromEntries(Object.entries(scores).filter(([, score]) => score !== 0.9));
   };
   const asked = { message: "Hello", reply: "", records };
-  assert.deepEqual(await judge(decide, { limit: 0.85, orders: 1 }, asked, never), ["m19", "m17"]);
+  assert.deepEqual(idsOf(await judge(decide, { limit: 0.85, orders: 1 }, asked, never)), ["m19", "m17"]);
 });
 
 test("a request that fails ends the others", async () => {
@@ -384,7 +404,7 @@ test("the memory measures a new model when the user chooses it, and only then", 
   await assert.rejects(judgeTea(), "nobody chose it");
   await answers.get("try")({ model: "own:1" });
   assert.ok(messages.length && messages.every((message) => right.has(message)), "no text of the user goes out");
-  assert.deepEqual(await judgeTea(), { records: [7] });
+  assert.deepEqual(idsOf((await judgeTea()).records), [7]);
 
   const count = messages.length;
   await answers.get("try")({ model: "own:1" });

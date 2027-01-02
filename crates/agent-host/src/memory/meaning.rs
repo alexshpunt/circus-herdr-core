@@ -4,7 +4,7 @@
 use anyhow::Result;
 use rusqlite::{Connection, params};
 
-use super::{Place, Record, tables};
+use super::{Content, Place, Record, tables};
 use crate::work::Change;
 
 const MISSING: &str = "NOT is_deleted AND NOT EXISTS (
@@ -60,6 +60,7 @@ pub fn search(
     database: &Connection,
     wanted: &Meaning,
     reads: impl Fn(&Place) -> bool,
+    wants: impl Fn(&Content) -> bool,
     limit: usize,
 ) -> Result<Vec<Record>> {
     let mut find = database.prepare_cached(KNOWN)?;
@@ -71,6 +72,8 @@ pub fn search(
         }
     }
     near.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    let found = near.into_iter().take(limit).map(|(_, number)| tables::record(database, number));
-    Ok(found.collect::<Result<Vec<_>>>()?.into_iter().flatten().collect())
+    let records = near.into_iter().map(|(_, number)| tables::record(database, number));
+    // A record that is gone is no failure.
+    let known = records.filter_map(Result::transpose);
+    known.filter(|record| record.as_ref().map_or(true, |record| wants(&record.content))).take(limit).collect()
 }

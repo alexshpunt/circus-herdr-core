@@ -25,8 +25,8 @@ use crate::{
     later,
     list::{Caller, Chat, Home, LEFT_OUT, List},
     memory::{
-        Catalog, Correction, Counts, Draft, Import, Links, Meaning, Memory, Place, Record, Refused, Rights, Step,
-        Target,
+        Catalog, Correction, Counts, Draft, Import, Links, Meaning, Memory, Place, Record, Refused, Rights, Rules,
+        Step, Target,
     },
     summaries::SettingsFile,
     waiting::waiting,
@@ -80,6 +80,9 @@ pub fn router(
         .route("/memory/model", post(choose_model))
         .route("/memory/model/save", post(save_model))
         .route("/memory/model/remove", post(remove_model))
+        .route("/memory/rules", post(change_rules))
+        .route("/memory/own", post(choose_own))
+        .route("/memory/trial", post(try_message))
         .route("/memory/key", post(set_key))
         .route("/memory/wake", post(wake))
         .route(later::ROUTE, post(tell_later_records))
@@ -374,14 +377,61 @@ async fn tell_models(State(shared): State<Arc<Shared>>) -> Result<Json<Value>, F
 #[derive(Deserialize)]
 struct WantedModel {
     model: Option<String>,
+    /// The row of a project with a choice of its own. Without it, the choice is for all others.
+    project: Option<String>,
 }
 
 async fn choose_model(
     State(shared): State<Arc<Shared>>,
-    Json(WantedModel { model }): Json<WantedModel>,
+    Json(WantedModel { model, project }): Json<WantedModel>,
 ) -> Result<StatusCode, Failure> {
-    shared.recaller.choose(model).await.map_err(refused)?;
+    shared.recaller.choose(model, project.as_deref()).await.map_err(refused)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct WantedRules {
+    project: Option<String>,
+    rules: Rules,
+}
+
+async fn change_rules(
+    State(shared): State<Arc<Shared>>,
+    Json(WantedRules { project, rules }): Json<WantedRules>,
+) -> Result<StatusCode, Failure> {
+    shared.recaller.change_rules(project.as_deref(), rules).map_err(refused)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Whether a project has a choice of its own.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WantedOwn {
+    project: String,
+    is_own: bool,
+}
+
+async fn choose_own(
+    State(shared): State<Arc<Shared>>,
+    Json(WantedOwn { project, is_own }): Json<WantedOwn>,
+) -> Result<StatusCode, Failure> {
+    shared.recaller.choose_own(project, is_own).map_err(refused)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// What an agent would get for a message as the first one of a new chat.
+#[derive(Deserialize)]
+struct Trial {
+    message: String,
+    /// The row of its project. Without one, the chat is in no project.
+    project: Option<String>,
+}
+
+async fn try_message(
+    State(shared): State<Arc<Shared>>,
+    Json(Trial { message, project }): Json<Trial>,
+) -> Result<Json<Value>, Failure> {
+    shared.recaller.try_message(&message, project).await.map(Json).map_err(refused)
 }
 
 /// A decision model that the user added, with all fields of its form. The answer has its ID. The extension knows the fields.
@@ -480,34 +530,46 @@ impl Shared {
         Ok(self.settings().get().memory_recall || self.chats.reader(None)?.view.has_recall())
     }
 
-    /// The records that can help this chat with a message, see [Memory::candidates].
+    /// The records that can help this caller with a message, see [Memory::candidates].
     pub(super) fn candidates(
         &self,
-        chat: &Chat,
+        caller: &Caller,
         message: &str,
         meaning: Option<&Meaning>,
+        rules: &Rules,
         limit: usize,
     ) -> Result<Vec<Record>> {
-        let reader = self.reader_of(chat)?;
-        self.memory.candidates(message, meaning, self.rights(&reader).reads, limit)
+        let reader = self.reader_as(caller)?;
+        self.memory.candidates(message, meaning, self.rights(&reader).reads, rules, limit)
     }
 
     /// Those of the candidates that an agent can get without a check.
     pub(super) fn likely(
         &self,
-        chat: &Chat,
+        caller: &Caller,
         message: &str,
         meaning: Option<&Meaning>,
+        rules: &Rules,
         limit: usize,
     ) -> Result<Vec<Record>> {
-        let reader = self.reader_of(chat)?;
-        self.memory.likely(message, meaning, self.rights(&reader).reads, limit)
+        let reader = self.reader_as(caller)?;
+        self.memory.likely(message, meaning, self.rights(&reader).reads, rules, limit)
     }
 
-    fn reader_of(&self, chat: &Chat) -> Result<Reader> {
+    fn reader_as(&self, caller: &Caller) -> Result<Reader> {
         let mut reader = self.chats.reader(None)?;
-        reader.caller = Caller::Agent(chat.clone());
+        reader.caller = caller.clone();
         Ok(reader)
+    }
+
+    /// The projects around the caller, the nearest one first.
+    pub(super) fn projects_around(&self, caller: &Caller) -> Result<Vec<String>> {
+        Ok(self.chats.reader(None)?.view.projects_around_caller(caller))
+    }
+
+    /// The names of the catalogs by their IDs.
+    pub(super) fn catalog_names(&self) -> Result<HashMap<String, String>> {
+        Ok(self.memory.catalogs()?.into_iter().map(|(catalog, _)| (catalog.id, catalog.name)).collect())
     }
 
     fn reader(&self, by: &By) -> Result<Reader> {

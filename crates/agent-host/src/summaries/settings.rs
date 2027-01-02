@@ -16,7 +16,12 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use super::models::small_model;
-use crate::{list::Reads, profiles::Profile, stored::write_json};
+use crate::{
+    list::Reads,
+    memory::{OwnRules, Rules},
+    profiles::Profile,
+    stored::write_json,
+};
 
 const PART_SIZE: NonZeroUsize = NonZeroUsize::new(10).unwrap();
 /// A line needs little thought.
@@ -47,6 +52,9 @@ pub struct Settings {
     /// What picks the records of the memory for a message: a decision model by its ID, see `decisions.mjs`, or [NOBODY].
     /// Without a choice, this computer picks them itself and nothing goes to a service.
     pub memory_model: Option<String>,
+    pub memory_rules: Rules,
+    /// The projects with a choice of their own, by their rows in the list.
+    pub memory_projects: BTreeMap<String, OwnRules>,
     /// The options of a new session by the ID of the agent and of the option. One that is not here keeps the value of the
     /// agent. The model and the effort are not here, because the user chooses them for each chat.
     pub agent_options: BTreeMap<String, BTreeMap<String, Value>>,
@@ -64,6 +72,8 @@ impl Default for Settings {
             agents_read: Reads::All,
             memory_recall: true,
             memory_model: None,
+            memory_rules: Rules::default(),
+            memory_projects: BTreeMap::new(),
             agent_options: BTreeMap::new(),
         }
     }
@@ -153,6 +163,13 @@ impl SettingsFile {
 
     pub fn set_instructions(&self, text: &str) -> Result<()> {
         self.set(Settings { instructions: text.to_owned(), ..self.get() })
+    }
+
+    pub fn forget_projects(&self, projects: &[String]) -> Result<()> {
+        let mut settings = self.get();
+        let count = settings.memory_projects.len();
+        settings.memory_projects.retain(|project, _| !projects.contains(project));
+        if settings.memory_projects.len() == count { Ok(()) } else { self.set(settings) }
     }
 
     /// Chooses a small model for an agent when it tells its models for the first time.
