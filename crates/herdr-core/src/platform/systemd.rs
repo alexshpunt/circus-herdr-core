@@ -605,7 +605,8 @@ mod tests {
         command.env("PATH", &directory).arg(&pid_file);
         let query = tokio::spawn(super::stop_delay_command(command));
         tokio::time::timeout(std::time::Duration::from_millis(250), async {
-            while !pid_file.exists() {
+            // The shell makes the file before it writes the number.
+            while !std::fs::read_to_string(&pid_file).is_ok_and(|pid| pid.ends_with('\n')) {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         })
